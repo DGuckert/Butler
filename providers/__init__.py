@@ -18,7 +18,9 @@ _PROVIDERS: Dict[str, Provider] = {
     "ytdlp": YtDlpProvider(),
 }
 
-DEFAULT_ORDER = "local,tidal,ytdlp"
+# Lossless-only by default. "tidal,ytdlp" adds a YouTube fallback; "ytdlp" is
+# YouTube only. Admin chooses under Server Settings -> Download source.
+DEFAULT_ORDER = "tidal"
 
 
 def get_provider(name: str) -> Provider:
@@ -26,13 +28,10 @@ def get_provider(name: str) -> Provider:
 
 
 def provider_chain(order: str = "") -> List[Provider]:
-    """Providers in the configured order. yt-dlp is always appended last as the
-    guaranteed fallback, even if the admin's list omits it."""
+    """Providers in exactly the configured order -- no hidden fallbacks, so
+    "tidal" really means Tidal only."""
     names = [n.strip().lower() for n in (order or DEFAULT_ORDER).split(",") if n.strip()]
-    chain = [_PROVIDERS[n] for n in dict.fromkeys(names) if n in _PROVIDERS]
-    if _PROVIDERS["ytdlp"] not in chain:
-        chain.append(_PROVIDERS["ytdlp"])
-    return chain
+    return [_PROVIDERS[n] for n in dict.fromkeys(names) if n in _PROVIDERS]
 
 
 __all__ = ["DownloadResult", "Provider", "ProviderUnavailable", "TrackNotFound",

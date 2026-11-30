@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from typing import Optional
 from database import init_db, get_db
 from auth import hash_password, verify_password, create_token, get_current_user, require_admin
-from downloader import search_youtube, ensure_downloaded, is_downloading, get_download_progress, pick_best_match, local_file_path, is_library_song, get_quality
+from downloader import search_youtube, ensure_downloaded, is_downloading, get_download_progress, pick_best_match, local_file_path, is_library_song, get_quality, get_download_error, clear_download_error
 from songs_db import search_local, add_track
 from recommend import get_recommendations, get_discovery, get_artist_tracks
 from config import MUSIC_DIR, LIBRARY_DIR, LIBRARY_SCAN_INTERVAL_SECONDS
@@ -343,6 +343,7 @@ def update_admin_settings(body: dict, user=Depends(get_current_user)):
         names = [n.strip().lower() for n in str(body["download_provider_order"]).split(",") if n.strip()]
         bad = [n for n in names if n not in _PROVIDERS]
         if bad: raise HTTPException(400, f"Unknown provider(s): {', '.join(bad)}")
+        if not names: raise HTTPException(400, "Pick at least one download source")
         settings.set_setting("download_provider_order", ",".join(names))
     return {"ok": True}
 
@@ -571,6 +572,7 @@ async def play(youtube_id: str, user=Depends(get_current_user)):
     if is_library_song(youtube_id):
         raise HTTPException(404, "This track's file is missing from the library")
     if not is_downloading(youtube_id):
+        clear_download_error(youtube_id)  # a fresh play retries; don't report the last failure
         asyncio.create_task(ensure_downloaded(youtube_id))
     return {"status": "downloading", "stream_url": f"/songs/stream/{youtube_id}", "song": song}
 
@@ -589,6 +591,8 @@ def song_status(youtube_id: str, user=Depends(get_current_user)):
     if os.path.exists(file_path): return {"status": "ready", "progress": 100, "quality": get_quality(youtube_id)}
     if is_library_song(youtube_id): return {"status": "missing", "progress": 0}
     if is_downloading(youtube_id): return {"status": "downloading", "progress": get_download_progress(youtube_id)}
+    err = get_download_error(youtube_id)
+    if err: return {"status": "failed", "progress": 0, "error": err}
     return {"status": "not_downloaded", "progress": 0}
 
 _AUDIO_CONTENT_TYPES = {
@@ -626,6 +630,9 @@ async def stream(youtube_id: str, user=Depends(get_current_user)):
                 file_path, media_type=_AUDIO_CONTENT_TYPES.get(ext, "application/octet-stream"),
                 headers={"Cache-Control": "private, max-age=86400", "Accept-Ranges": "bytes"}
             )
+        err = get_download_error(youtube_id)
+        if err and not is_downloading(youtube_id):
+            raise HTTPException(502, err)
         await asyncio.sleep(0.5)
     raise HTTPException(503, "Download timed out")
 

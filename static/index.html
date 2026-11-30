@@ -181,9 +181,24 @@ body.player-idle #player{display:none}
 #now-art{width:52px;height:52px;border-radius:var(--radius);background:var(--bg3);flex-shrink:0;object-fit:cover;display:none}
 #now-info{min-width:0;flex:1;overflow:hidden}
 #now-title{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#now-quality{display:none;margin-top:3px;font-size:9px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding:1px 5px;border-radius:3px;border:1px solid var(--muted);color:var(--muted);width:max-content;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#now-quality.hires{color:#f5c542;border-color:#f5c542}
-#now-quality.lossless{color:var(--accent,#1db954);border-color:var(--accent,#1db954)}
+#now-quality{display:none;margin-top:4px;font-size:9.5px;font-weight:700;letter-spacing:.05em;padding:1px 6px;border-radius:3px;border:1px solid var(--muted);background:transparent;color:var(--muted);cursor:pointer;width:max-content;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:inherit;line-height:1.5}
+#now-quality:hover{background:var(--bg3)}
+#now-quality.hires{color:var(--green2);border-color:var(--green2)}
+#now-quality.lossless{color:#5fb878;border-color:#5fb878}
+#q-panel{position:fixed;top:0;right:0;bottom:var(--player-h);width:320px;max-width:100vw;background:var(--bg2);border-left:1px solid var(--bg4);z-index:85;transform:translateX(100%);transition:transform .22s ease;display:flex;flex-direction:column;box-shadow:-12px 0 32px rgba(0,0,0,.4)}
+#q-panel.open{transform:translateX(0)}
+#q-head{display:flex;align-items:center;justify-content:space-between;padding:16px 18px;border-bottom:1px solid var(--bg4);font-weight:700}
+#q-close{background:none;border:none;color:var(--muted);font-size:22px;cursor:pointer;line-height:1}
+#q-close:hover{color:var(--text)}
+#q-body{padding:18px;overflow-y:auto;user-select:text}
+#q-hero{font-family:var(--font-display);font-size:1.6rem;font-weight:800;line-height:1.15}
+#q-hero.hires{color:var(--green2)}#q-hero.lossless{color:#5fb878}
+#q-detail{color:var(--muted);margin-top:4px;font-size:13px}
+#q-track{margin-top:16px;font-size:13px;font-weight:600}
+#q-track span{display:block;color:var(--muted);font-weight:400;margin-top:2px}
+.q-row{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--bg4);font-size:13px}
+.q-row span:first-child{color:var(--muted)}
+#q-note{margin-top:16px;color:var(--muted);font-size:12.5px;line-height:1.5}
 #now-artist{font-size:11px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #now-like{background:none;border:none;color:var(--muted);cursor:pointer;flex-shrink:0;padding:4px;transition:color .15s;display:flex;align-items:center}
 #now-like.liked{color:var(--green)}
@@ -433,7 +448,7 @@ body.player-idle #player{display:none}
       <div id="now-info">
         <div id="now-title">-</div>
         <div id="now-artist"></div>
-        <div id="now-quality" title="Audio quality"></div>
+        <button id="now-quality" title="Audio quality details"></button>
       </div>
       <button id="now-like"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 00-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 00-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 000-7.78z"/></svg></button>
     </div>
@@ -468,6 +483,11 @@ body.player-idle #player{display:none}
 <div class="pill" id="dl-pill">↓ Downloading…</div>
 <div class="pill" id="res-pill">🔍 Finding on YouTube…</div>
 <div id="toast"></div>
+
+<div id="q-panel" aria-hidden="true">
+  <div id="q-head"><span>Audio quality</span><button id="q-close" title="Close">&times;</button></div>
+  <div id="q-body"></div>
+</div>
 
 <div id="np-screen">
   <div id="np-bg"></div>
@@ -1223,7 +1243,7 @@ async function deletePl(pid,name){
 async function renderAdmin(c){
   c.innerHTML=`<div class="view"><div style="font-size:1.8rem;font-weight:800;margin-bottom:20px">Family / Admin</div><div class="empty-state">Loading…</div></div>`;
   try{
-    const [ud, id, settingsRes] = await Promise.all([api('GET','/admin/users'), api('GET','/admin/invites'), api('GET','/admin/settings')]);
+    const [ud, id, settingsRes, tidalRes] = await Promise.all([api('GET','/admin/users'), api('GET','/admin/invites'), api('GET','/admin/settings'), api('GET','/admin/tidal/status').catch(()=>({installed:false,linked:false}))]);
     const v=c.querySelector('.view');
     const unusedInvites=id.invites.filter(i=>!i.used_by);
     v.innerHTML=`<div style="font-size:1.8rem;font-weight:800;margin-bottom:20px">Family / Admin</div>
@@ -1262,6 +1282,19 @@ async function renderAdmin(c){
 
       <div style="margin-top:20px;padding:20px;background:var(--bg3);border-radius:8px">
         <div style="font-weight:700;margin-bottom:6px">Server Settings</div>
+        <div style="margin-top:12px">
+          <div style="font-weight:600">Download source</div>
+          <div style="color:var(--muted);font-size:12.5px;margin:2px 0 8px">Where new songs come from. Applies to songs downloaded from now on.</div>
+          <select id="settings-source" onchange="updateSourceSetting(this.value)" style="padding:8px 10px;background:var(--bg4);color:var(--text);border:1px solid var(--bg5);border-radius:4px;max-width:100%">
+            <option value="tidal" ${settingsRes.download_provider_order==='tidal'?'selected':''}>Tidal only (lossless)</option>
+            <option value="tidal,ytdlp" ${settingsRes.download_provider_order==='tidal,ytdlp'?'selected':''}>Tidal, fall back to YouTube</option>
+            <option value="ytdlp" ${settingsRes.download_provider_order==='ytdlp'?'selected':''}>YouTube only</option>
+          </select>
+          <div style="display:flex;align-items:center;gap:10px;margin-top:10px;font-size:12.5px">
+            <span style="color:var(--muted)">Tidal: ${tidalRes.linked?'<b style="color:#5fb878">linked</b>':tidalRes.installed?'not linked':'tidalapi not installed on the server'}</span>
+            ${tidalRes.installed&&!tidalRes.linked?'<button class="btn-sm btn-outline" onclick="linkTidal()">Link Tidal</button>':''}
+          </div>
+        </div>
         <label style="display:flex;align-items:flex-start;gap:10px;cursor:pointer;margin-top:12px">
           <input type="checkbox" id="settings-lossless" ${settingsRes.lossless_downloads?'checked':''} style="width:auto;margin-top:2px" onchange="updateLosslessSetting(this.checked)">
           <span>
@@ -1301,6 +1334,19 @@ async function scanUploadsNow(){
     toast(r.added?`Indexed ${r.added} new song${r.added!==1?'s':''}`:'No new files found');
   }catch(e){toast('Scan failed: '+e.message)}
   btn.disabled=false; btn.textContent='Scan Now';
+}
+async function updateSourceSetting(v){
+  try{
+    await api('POST','/admin/settings',{download_provider_order:v});
+    toast('Download source updated');
+  }catch(e){toast('Failed to update: '+e.message)}
+}
+async function linkTidal(){
+  try{
+    const r=await api('POST','/admin/tidal/login');
+    window.open(r.url,'_blank');
+    toast('Approve Butler in the Tidal tab, then reopen this page');
+  }catch(e){toast('Tidal login failed: '+e.message)}
 }
 async function updateLosslessSetting(checked){
   try{
@@ -1533,11 +1579,50 @@ async function resolvePlay(song){
 const audio=document.getElementById('audio');
 const audioNext=document.getElementById('audio-next');
 
+let currentQuality=null;
 function setQualityBadge(q){
+  currentQuality=q||null;
   const el=document.getElementById('now-quality');
-  if(!q||!q.label){el.style.display='none';el.textContent='';el.className='';return}
-  el.textContent=q.label;el.className=q.tier||'';el.style.display='block';
+  if(!q||!q.label){el.style.display='none';el.textContent='';el.className='';}
+  else{el.textContent=q.label;el.className=q.tier||'';el.style.display='block';}
+  renderQualityPanel();
 }
+function fmtBytes(n){if(!n)return '-';const mb=n/1048576;return mb>=1?mb.toFixed(1)+' MB':(n/1024).toFixed(0)+' KB'}
+function renderQualityPanel(){
+  const body=document.getElementById('q-body');
+  const q=currentQuality;
+  if(!q){body.innerHTML='<div style="color:var(--muted)">Nothing playing.</div>';return}
+  const rows=[
+    ['Format',q.codec],
+    q.bit_depth?['Bit depth',q.bit_depth+'-bit']:null,
+    q.sample_rate?['Sample rate',(q.sample_rate/1000)+' kHz']:null,
+    q.bitrate?['Bitrate',Math.round(q.bitrate/1000)+' kbps']:null,
+    ['Source',q.source||'-'],
+    ['File size',fmtBytes(q.size)],
+  ].filter(Boolean);
+  const note=q.tier==='hires'?'Higher than CD quality, bit-for-bit what the source provided.'
+    :q.tier==='lossless'?'CD-quality or better with nothing thrown away by compression.'
+    :q.source==='YouTube'?'YouTube only serves compressed audio, so this track can\'t be lossless. Link Tidal and set Download source in Family / Admin for lossless.'
+    :'This file uses lossy compression.';
+  body.innerHTML=`<div id="q-hero" class="${esc(q.tier||'')}">${esc(q.label)}</div>
+    <div id="q-detail">${esc(q.detail||'')}</div>
+    <div id="q-track">${esc(currentSong?.title||'')}<span>${esc(currentSong?.artist||'')}</span></div>
+    <div style="margin-top:12px">${rows.map(r=>`<div class="q-row"><span>${r[0]}</span><span>${esc(String(r[1]))}</span></div>`).join('')}</div>
+    <div id="q-note">${note}</div>`;
+}
+function openQualityPanel(){
+  if(!currentQuality)return;
+  renderQualityPanel();
+  const p=document.getElementById('q-panel');p.classList.add('open');p.setAttribute('aria-hidden','false');
+}
+function closeQualityPanel(){
+  const p=document.getElementById('q-panel');p.classList.remove('open');p.setAttribute('aria-hidden','true');
+}
+document.getElementById('now-quality').onclick=()=>{
+  document.getElementById('q-panel').classList.contains('open')?closeQualityPanel():openQualityPanel();
+};
+document.getElementById('q-close').onclick=closeQualityPanel;
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeQualityPanel()});
 
 async function playSong(song){
   currentSong=song;isPlaying=true;setQualityBadge(null);
@@ -1573,6 +1658,13 @@ async function playSong(song){
     pollTimer=setInterval(async()=>{
       const s=await api('GET',`/songs/status/${song.youtube_id}`);
       document.getElementById('dl-progress-bar').style.width=Math.min(s.progress||0,95)+'%';
+      if(s.status==='failed'){
+        clearInterval(pollTimer);
+        document.getElementById('dl-pill').style.display='none';
+        document.getElementById('dl-progress-bar').style.width='0%';
+        toast(s.error||'Download failed');
+        return;
+      }
       if(s.status==='ready'){
         clearInterval(pollTimer);
         if(currentSong===song)setQualityBadge(s.quality);

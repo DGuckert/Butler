@@ -8,6 +8,13 @@ from providers.ytdlp import clean_artist, clean_title
 
 _downloading = {}
 _progress = {}  # youtube_id -> 0-100
+_failed = {}  # youtube_id -> error message from the last failed download
+
+def get_download_error(youtube_id: str):
+    return _failed.get(youtube_id)
+
+def clear_download_error(youtube_id: str):
+    _failed.pop(youtube_id, None)
 
 def get_download_progress(youtube_id: str) -> int:
     return _progress.get(youtube_id, 0)
@@ -69,9 +76,14 @@ def download_song(youtube_id: str) -> str:
     # Walk the provider chain (default: tidal -> ytdlp). A lossless provider
     # that is unavailable, has no match, or errors out is never fatal: we
     # fall through to the next one, ending at high-bitrate yt-dlp.
+    _failed.pop(youtube_id, None)
     last_error = None
+    skipped = []
     for provider in provider_chain(get_setting("download_provider_order")):
-        if provider.name == "local" or not provider.available():
+        if provider.name == "local":
+            continue
+        if not provider.available():
+            skipped.append(provider.name)
             continue
         try:
             result = provider.download(req, MUSIC_DIR, progress)
@@ -89,8 +101,16 @@ def download_song(youtube_id: str) -> str:
                          provider=result.provider)
         return result.path
 
+    if last_error is None:
+        if "tidal" in skipped:
+            last_error = RuntimeError("Tidal isn't linked. Link it, or change Download source, in Family / Admin.")
+        else:
+            last_error = RuntimeError("No download source is enabled. Check Download source in Family / Admin.")
+    elif isinstance(last_error, TrackNotFound):
+        last_error = RuntimeError(f"Not available as lossless: {last_error}. Change Download source in Family / Admin to allow a YouTube fallback.")
     log.error("All providers failed for %s: %s", youtube_id, last_error)
-    raise last_error or RuntimeError(f"No download provider available for {youtube_id}")
+    _failed[youtube_id] = str(last_error)
+    raise last_error
 
 
 def _mark_downloaded(youtube_id: str, duration, artist=None, title=None, file_ext=None,
@@ -125,35 +145,48 @@ def _mark_downloaded(youtube_id: str, duration, artist=None, title=None, file_ex
 
 
 def get_quality(youtube_id: str):
-    """Audio quality dict ({codec, bit_depth, sample_rate, bitrate, lossless,
-    tier, label}) for a local song, or None. Probes the file on first request
-    for songs downloaded/indexed before quality tracking existed, and caches."""
+    """Quality dict for a local song (see audio_quality.build) plus `source`
+    and `size`, or None. Probes the file on first request for songs that
+    predate quality tracking, and caches the result."""
     import sqlite3
     from audio_quality import build, probe
     try:
         conn = sqlite3.connect(DATABASE_URL)
         row = conn.execute(
-            "SELECT audio_codec, bit_depth, sample_rate, bitrate FROM songs WHERE youtube_id=?",
-            (youtube_id,)).fetchone()
+            "SELECT audio_codec, bit_depth, sample_rate, bitrate, source_provider, library_path "
+            "FROM songs WHERE youtube_id=?", (youtube_id,)).fetchone()
         conn.close()
     except Exception:
         return None
-    if row and row[0]:
-        return build(*row)
     path = local_file_path(youtube_id)
     if not os.path.exists(path):
         return None
-    q = probe(path)
-    if not q:
-        return None
+    if row and row[0]:
+        info = build(row[0], row[1], row[2], row[3])
+    else:
+        q = probe(path)
+        if not q:
+            return None
+        try:
+            conn = sqlite3.connect(DATABASE_URL)
+            conn.execute("UPDATE songs SET audio_codec=?, bit_depth=?, sample_rate=?, bitrate=? WHERE youtube_id=?",
+                         (q["codec"], q["bit_depth"], q["sample_rate"], q["bitrate"], youtube_id))
+            conn.commit(); conn.close()
+        except Exception:
+            pass
+        info = build(q["codec"], q["bit_depth"], q["sample_rate"], q["bitrate"])
+    provider = row[4] if row else None
+    if provider == "tidal": source = "Tidal"
+    elif provider == "ytdlp": source = "YouTube"
+    elif row and row[5]: source = "Library"
+    elif youtube_id.startswith(("local_", "lib_")): source = "Upload"
+    else: source = "YouTube"
+    info["source"] = source
     try:
-        conn = sqlite3.connect(DATABASE_URL)
-        conn.execute("UPDATE songs SET audio_codec=?, bit_depth=?, sample_rate=?, bitrate=? WHERE youtube_id=?",
-                     (q["codec"], q["bit_depth"], q["sample_rate"], q["bitrate"], youtube_id))
-        conn.commit(); conn.close()
-    except Exception:
-        pass
-    return build(q["codec"], q["bit_depth"], q["sample_rate"], q["bitrate"])
+        info["size"] = os.path.getsize(path)
+    except OSError:
+        info["size"] = None
+    return info
 
 
 def _song_location(youtube_id: str):

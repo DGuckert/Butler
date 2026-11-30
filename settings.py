@@ -13,9 +13,9 @@ DEFAULTS = {
     # to freeze the library to whatever's already downloaded or manually
     # uploaded, without touching yt-dlp's presence/config at all.
     "ytdlp_downloads_enabled": "1",
-    # Comma-separated provider order for downloads (see providers/). Lossless
-    # Tidal is tried first when linked; yt-dlp is always the final fallback.
-    "download_provider_order": "local,tidal,ytdlp",
+    # Comma-separated provider order for downloads (see providers/).
+    # Default is Tidal only (lossless). Options: "tidal", "tidal,ytdlp", "ytdlp".
+    "download_provider_order": "tidal",
 }
 
 

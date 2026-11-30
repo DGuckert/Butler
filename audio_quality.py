@@ -12,7 +12,26 @@ log = logging.getLogger("audio_quality")
 _LOSSLESS_CODECS = {"FLAC", "ALAC", "WAV", "AIFF", "WAVPACK", "APE"}
 
 
+_EXT_CODEC = {
+    "webm": "OPUS", "opus": "OPUS", "m4a": "AAC", "mp4": "AAC", "aac": "AAC",
+    "mp3": "MP3", "ogg": "OGG", "flac": "FLAC", "wav": "WAV", "alac": "ALAC",
+}
+
+
 def probe(path: str) -> Optional[dict]:
+    """Return {codec, bit_depth, sample_rate, bitrate} for a file, or None.
+    mutagen can't read some containers yt-dlp produces (notably .webm), so
+    fall back to a guess from the extension -- codec only, no bit depth."""
+    result = _probe_mutagen(path)
+    if result:
+        return result
+    codec = _EXT_CODEC.get(path.rsplit(".", 1)[-1].lower())
+    if codec:
+        return {"codec": codec, "bit_depth": None, "sample_rate": None, "bitrate": None}
+    return None
+
+
+def _probe_mutagen(path: str) -> Optional[dict]:
     """Return {codec, bit_depth, sample_rate, bitrate} for a file, or None
     if it can't be read. bit_depth is None for lossy codecs."""
     try:
@@ -65,24 +84,26 @@ def _khz(sample_rate: int) -> str:
 
 
 def build(codec, bit_depth, sample_rate, bitrate) -> Optional[dict]:
-    """Quality dict with a display `label` and a `tier` (hires/lossless/lossy)."""
+    """Quality dict. `label` is the short badge text ("Lossless", "Hi-Res
+    Lossless", or the codec for lossy files); `detail` is the technical
+    string ("24-BIT / 96kHz FLAC"); `tier` is hires / lossless / lossy."""
     if not codec:
         return None
     codec = codec.upper()
     lossless = codec in _LOSSLESS_CODECS
-    if lossless and bit_depth and sample_rate:
-        hires = bit_depth > 16 or sample_rate > 44100
-        label = f"{bit_depth}-BIT / {_khz(sample_rate)}"
-        if hires:
-            label += f" {codec}"
+    if lossless:
+        hires = bool(bit_depth and sample_rate and (bit_depth > 16 or sample_rate > 44100))
+        label = "Hi-Res Lossless" if hires else "Lossless"
         tier = "hires" if hires else "lossless"
-    elif lossless:
-        label, tier = codec, "lossless"
-    elif codec == "MP3" and bitrate:
-        label, tier = f"MP3 {round(bitrate / 1000)}kbps", "lossy"
+        if bit_depth and sample_rate:
+            detail = f"{bit_depth}-BIT / {_khz(sample_rate)}" + (f" {codec}" if hires else "")
+        else:
+            detail = codec
     else:
-        label, tier = codec, "lossy"
+        tier = "lossy"
+        label = detail = f"MP3 {round(bitrate / 1000)}kbps" if codec == "MP3" and bitrate else codec
     return {
         "codec": codec, "bit_depth": bit_depth, "sample_rate": sample_rate,
-        "bitrate": bitrate, "lossless": lossless, "tier": tier, "label": label,
+        "bitrate": bitrate, "lossless": lossless, "tier": tier,
+        "label": label, "detail": detail,
     }
