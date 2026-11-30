@@ -1,11 +1,11 @@
 # Butler Feature Roadmap (`feat/exclusive-dac-lossless`)
 
 ## Phase 1: Audiophile Audio Engine & Lossless Pipeline
-- [ ] **Lossless Sourcing (`downloader.py`)**
-  - [ ] Refactor `downloader.py` into a modular provider interface (`ytdlp`, `tidal`, `local`)
-  - [ ] Add Tidal / lossless FLAC downloading with automatic metadata, cover art, and `.lrc` lyric embedding
-  - [ ] Fallback automatically to high-bitrate `yt-dlp` when a lossless source isn't available
-  - [ ] Display real-time audio quality badges in the player bar (`24-BIT / 96kHz FLAC`, `16-BIT / 44.1kHz`, `OPUS`)
+- [x] **Lossless Sourcing (`downloader.py`)**
+  - [x] Refactor `downloader.py` into a modular provider interface (`ytdlp`, `tidal`, `local`)
+  - [x] Add Tidal / lossless FLAC downloading with automatic metadata, cover art, and `.lrc` lyric embedding
+  - [x] Fallback automatically to high-bitrate `yt-dlp` when a lossless source isn't available
+  - [x] Display real-time audio quality badges in the player bar (`24-BIT / 96kHz FLAC`, `16-BIT / 44.1kHz`, `OPUS`)
 - [ ] **Exclusive DAC Mode (`desktop/` & `android/`)**
   - [ ] Integrate a native hardware audio backend in the Electron desktop app (`mpv --audio-exclusive=yes` or `cpal`/`rodio` sidecar)
   - [ ] Support WASAPI Exclusive (Windows), CoreAudio Hog Mode (macOS), and ALSA direct output (Linux)

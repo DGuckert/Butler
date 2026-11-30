@@ -158,6 +158,12 @@ def init_db():
         ("thumbnail", "TEXT"),
         ("shared", "INTEGER DEFAULT 0"),
         ("file_ext", "TEXT DEFAULT 'mp3'"),
+        # Real audio quality + which provider delivered the file (downloader.py)
+        ("audio_codec", "TEXT"),
+        ("bit_depth", "INTEGER"),
+        ("sample_rate", "INTEGER"),
+        ("bitrate", "INTEGER"),
+        ("source_provider", "TEXT"),
         # In-place library indexing (library.py). library_path is relative to
         # LIBRARY_DIR so the mount can move without re-indexing everything.
         ("album_artist", "TEXT"),

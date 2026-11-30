@@ -13,3 +13,5 @@ requests>=2.31
 pydantic>=2.6
 python-multipart>=0.0.9
 mutagen>=1.47
+# Optional: lossless Tidal downloads (see providers/tidal.py). Butler falls back to yt-dlp without it.
+# tidalapi>=0.8.0

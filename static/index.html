@@ -181,6 +181,9 @@ body.player-idle #player{display:none}
 #now-art{width:52px;height:52px;border-radius:var(--radius);background:var(--bg3);flex-shrink:0;object-fit:cover;display:none}
 #now-info{min-width:0;flex:1;overflow:hidden}
 #now-title{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#now-quality{display:none;margin-top:3px;font-size:9px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding:1px 5px;border-radius:3px;border:1px solid var(--muted);color:var(--muted);width:max-content;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#now-quality.hires{color:#f5c542;border-color:#f5c542}
+#now-quality.lossless{color:var(--accent,#1db954);border-color:var(--accent,#1db954)}
 #now-artist{font-size:11px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #now-like{background:none;border:none;color:var(--muted);cursor:pointer;flex-shrink:0;padding:4px;transition:color .15s;display:flex;align-items:center}
 #now-like.liked{color:var(--green)}
@@ -430,6 +433,7 @@ body.player-idle #player{display:none}
       <div id="now-info">
         <div id="now-title">-</div>
         <div id="now-artist"></div>
+        <div id="now-quality" title="Audio quality"></div>
       </div>
       <button id="now-like"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 00-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 00-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 000-7.78z"/></svg></button>
     </div>
@@ -1529,8 +1533,14 @@ async function resolvePlay(song){
 const audio=document.getElementById('audio');
 const audioNext=document.getElementById('audio-next');
 
+function setQualityBadge(q){
+  const el=document.getElementById('now-quality');
+  if(!q||!q.label){el.style.display='none';el.textContent='';el.className='';return}
+  el.textContent=q.label;el.className=q.tier||'';el.style.display='block';
+}
+
 async function playSong(song){
-  currentSong=song;isPlaying=true;
+  currentSong=song;isPlaying=true;setQualityBadge(null);
   document.body.classList.remove('player-idle');
   document.getElementById('now-title').textContent=song.title;
   document.getElementById('now-artist').textContent=song.artist||'';
@@ -1554,7 +1564,8 @@ async function playSong(song){
   // Start download progress bar
   document.getElementById('dl-progress-bar').style.width='0%';
   const data=await api('POST',`/songs/play/${song.youtube_id}`);
-  if(data.status==='ready'){loadPlay(song.youtube_id)}
+  if(currentSong!==song)return;
+  if(data.status==='ready'){setQualityBadge(data.quality);loadPlay(song.youtube_id)}
   else{
     document.getElementById('dl-pill').style.display='block';
     document.getElementById('dl-progress-bar').style.width='5%';
@@ -1564,6 +1575,7 @@ async function playSong(song){
       document.getElementById('dl-progress-bar').style.width=Math.min(s.progress||0,95)+'%';
       if(s.status==='ready'){
         clearInterval(pollTimer);
+        if(currentSong===song)setQualityBadge(s.quality);
         document.getElementById('dl-pill').style.display='none';
         document.getElementById('dl-progress-bar').style.width='100%';
         setTimeout(()=>document.getElementById('dl-progress-bar').style.width='0%',400);

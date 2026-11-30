@@ -3,6 +3,8 @@ import re
 import asyncio
 import yt_dlp
 from config import MUSIC_DIR, DATABASE_URL
+from providers import (provider_chain, TrackRequest, TrackNotFound, ProviderUnavailable)
+from providers.ytdlp import clean_artist, clean_title
 
 _downloading = {}
 _progress = {}  # youtube_id -> 0-100
@@ -10,19 +12,8 @@ _progress = {}  # youtube_id -> 0-100
 def get_download_progress(youtube_id: str) -> int:
     return _progress.get(youtube_id, 0)
 
-def _clean_artist(entry: dict) -> str:
-    raw = entry.get("artist") or entry.get("creator") or entry.get("uploader") or ""
-    for suffix in [" - Topic", "VEVO", " Official", " official", " Music", " Records",
-                   " and Nuclear Blast Records", " Nuclear Blast", "Nuclear Blast Records",
-                   " TV", " YouTube", " Channel"]:
-        raw = raw.replace(suffix, "")
-    return raw.strip() or entry.get("uploader", "")
-
-def _clean_title(entry: dict) -> str:
-    title = entry.get("title") or ""
-    title = re.sub(r'\s*[\(\[](Official\s*(Video|Audio|Music\s*Video|Lyric\s*Video)?|Lyrics?|HD|HQ|4K|Remastered.*?|Live.*?|Audio.*?)[\)\]]', '', title, flags=re.IGNORECASE)
-    title = re.sub(r'\s*[–—]\s*[A-Z][^–—]{2,}$', '', title)
-    return title.strip()
+_clean_artist = clean_artist
+_clean_title = clean_title
 
 def search_youtube(query: str, max_results: int = 10):
     # Use music-specific search to avoid reaction videos, covers etc
@@ -42,11 +33,25 @@ def search_youtube(query: str, max_results: int = 10):
         ]
 
 import logging
-import time
 
 log = logging.getLogger("downloader")
 
-_MAX_ATTEMPTS = 3
+
+def _track_request(youtube_id: str) -> TrackRequest:
+    """Whatever metadata the DB already has, so lossless providers can search by it."""
+    try:
+        import sqlite3
+        conn = sqlite3.connect(DATABASE_URL)
+        row = conn.execute(
+            "SELECT title, artist, album, duration FROM songs WHERE youtube_id=?", (youtube_id,)
+        ).fetchone()
+        conn.close()
+        if row:
+            return TrackRequest(youtube_id, row[0] or "", row[1] or "", row[2] or "", row[3])
+    except Exception:
+        pass
+    return TrackRequest(youtube_id)
+
 
 def download_song(youtube_id: str) -> str:
     existing = local_file_path(youtube_id)
@@ -57,98 +62,39 @@ def download_song(youtube_id: str) -> str:
     if is_library_song(youtube_id):
         raise LibraryFileMissingError(f"Library file for {youtube_id} is missing; Butler never downloads over a library track")
 
+    from settings import get_setting
+    req = _track_request(youtube_id)
+    progress = lambda p: _progress.__setitem__(youtube_id, p)
+
+    # Walk the provider chain (default: tidal -> ytdlp). A lossless provider
+    # that is unavailable, has no match, or errors out is never fatal: we
+    # fall through to the next one, ending at high-bitrate yt-dlp.
     last_error = None
-    for attempt in range(1, _MAX_ATTEMPTS + 1):
+    for provider in provider_chain(get_setting("download_provider_order")):
+        if provider.name == "local" or not provider.available():
+            continue
         try:
-            return _attempt_download(youtube_id, existing)
-        except Exception as e:
+            result = provider.download(req, MUSIC_DIR, progress)
+        except (TrackNotFound, ProviderUnavailable) as e:
+            log.info("%s skipped for %s: %s", provider.name, youtube_id, e)
             last_error = e
-            log.warning("Download attempt %d/%d failed for %s: %s", attempt, _MAX_ATTEMPTS, youtube_id, e)
-            if attempt < _MAX_ATTEMPTS:
-                time.sleep(2 * attempt)  # brief backoff before retrying -- most failures here are transient network/rate-limit blips, not permanent
+            continue
+        except Exception as e:
+            log.warning("%s failed for %s, trying next provider: %s", provider.name, youtube_id, e)
+            last_error = e
+            continue
+        log.info("Downloaded %s via %s (%s)", youtube_id, provider.name, result.ext)
+        _mark_downloaded(youtube_id, result.duration, result.artist, result.title,
+                         file_ext=result.ext, path=result.path, album=result.album,
+                         provider=result.provider)
+        return result.path
 
-    log.error("Download failed for %s after %d attempts: %s", youtube_id, _MAX_ATTEMPTS, last_error)
-    raise last_error
+    log.error("All providers failed for %s: %s", youtube_id, last_error)
+    raise last_error or RuntimeError(f"No download provider available for {youtube_id}")
 
 
-def _attempt_download(youtube_id: str, out_path: str) -> str:
-    from settings import get_bool_setting
-    lossless = get_bool_setting("lossless_downloads")
-
-    # yt-dlp/ffmpeg write the postprocessed file in place as they encode it,
-    # so a naive "does {id}.mp3 exist" check (used by the stream endpoint to
-    # decide a song is ready) can see a half-written file mid-conversion.
-    # Downloading under a temp name and renaming only once fully complete
-    # makes the final path atomic: it either doesn't exist yet, or it's the
-    # whole file, never a partial one. The temp name also carries the
-    # attempt's own uniqueness so retries never collide with a previous
-    # attempt's still-being-cleaned-up leftovers.
-    tmp_id = f"{youtube_id}.download"
-
-    def progress_hook(d):
-        if d.get('status') == 'downloading':
-            total = d.get('total_bytes') or d.get('total_bytes_estimate') or 0
-            downloaded = d.get('downloaded_bytes') or 0
-            if total > 0:
-                _progress[youtube_id] = int((downloaded / total) * 90)
-        elif d.get('status') == 'finished':
-            _progress[youtube_id] = 95
-
-    ydl_opts = {
-        "quiet": True,
-        "format": "bestaudio/best",
-        "outtmpl": os.path.join(MUSIC_DIR, f"{tmp_id}.%(ext)s"),
-        "progress_hooks": [progress_hook],
-        # yt-dlp's own internal retry knobs, on top of the outer attempt loop --
-        # these cover transient fragment/network failures within a single attempt.
-        "retries": 5,
-        "fragment_retries": 5,
-        "extractor_retries": 3,
-        "socket_timeout": 30,
-    }
-    if lossless:
-        # Keep whatever format YouTube actually serves as "best audio"
-        # (usually opus or m4a) instead of transcoding through mp3, which
-        # is always lossy even at the highest mp3 bitrate. No postprocessor
-        # at all means no re-encode -- the downloaded stream is the file.
-        pass
-    else:
-        ydl_opts["postprocessors"] = [
-            {"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "320"}
-        ]
-
-    try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(f"https://www.youtube.com/watch?v={youtube_id}", download=True)
-            real_duration = info.get("duration")
-            real_artist = _clean_artist(info)
-            real_title = _clean_title(info)
-
-        # Find whatever file yt-dlp actually produced under the temp name --
-        # its extension depends on the source format when lossless, or is
-        # always .mp3 when transcoding.
-        produced = [f for f in os.listdir(MUSIC_DIR) if f.startswith(f"{tmp_id}.")]
-        if not produced:
-            raise RuntimeError(f"yt-dlp reported success but no output file for {tmp_id} exists")
-        produced_path = os.path.join(MUSIC_DIR, produced[0])
-        real_ext = produced[0].rsplit(".", 1)[-1]
-        out_path = os.path.join(MUSIC_DIR, f"{youtube_id}.{real_ext}")
-        os.replace(produced_path, out_path)
-    finally:
-        # Clean up any other stray partial files left under the temp name
-        # (extra formats yt-dlp may have written before settling on one, or
-        # a failed run) so they don't pile up in MUSIC_DIR.
-        for f in os.listdir(MUSIC_DIR):
-            if f.startswith(f"{tmp_id}."):
-                try:
-                    os.remove(os.path.join(MUSIC_DIR, f))
-                except OSError:
-                    pass
-
-    _mark_downloaded(youtube_id, real_duration, real_artist, real_title, file_ext=real_ext)
-    return out_path
-
-def _mark_downloaded(youtube_id: str, duration, artist=None, title=None, file_ext=None):
+def _mark_downloaded(youtube_id: str, duration, artist=None, title=None, file_ext=None,
+                     path=None, album=None, provider=None):
     try:
         import sqlite3
         conn = sqlite3.connect(DATABASE_URL)
@@ -158,14 +104,56 @@ def _mark_downloaded(youtube_id: str, duration, artist=None, title=None, file_ex
         if artist and title:
             sets.append("artist=?"); params.append(artist)
             sets.append("title=?"); params.append(title)
+        if album:
+            sets.append("album=?"); params.append(album)
         if file_ext:
             sets.append("file_ext=?"); params.append(file_ext)
+        if provider:
+            sets.append("source_provider=?"); params.append(provider)
+        if path:
+            from audio_quality import probe
+            q = probe(path)
+            if q:
+                sets += ["audio_codec=?", "bit_depth=?", "sample_rate=?", "bitrate=?"]
+                params += [q["codec"], q["bit_depth"], q["sample_rate"], q["bitrate"]]
         params.append(youtube_id)
         conn.execute(f"UPDATE songs SET {', '.join(sets)} WHERE youtube_id=?", params)
         conn.commit()
         conn.close()
     except Exception:
         pass
+
+
+def get_quality(youtube_id: str):
+    """Audio quality dict ({codec, bit_depth, sample_rate, bitrate, lossless,
+    tier, label}) for a local song, or None. Probes the file on first request
+    for songs downloaded/indexed before quality tracking existed, and caches."""
+    import sqlite3
+    from audio_quality import build, probe
+    try:
+        conn = sqlite3.connect(DATABASE_URL)
+        row = conn.execute(
+            "SELECT audio_codec, bit_depth, sample_rate, bitrate FROM songs WHERE youtube_id=?",
+            (youtube_id,)).fetchone()
+        conn.close()
+    except Exception:
+        return None
+    if row and row[0]:
+        return build(*row)
+    path = local_file_path(youtube_id)
+    if not os.path.exists(path):
+        return None
+    q = probe(path)
+    if not q:
+        return None
+    try:
+        conn = sqlite3.connect(DATABASE_URL)
+        conn.execute("UPDATE songs SET audio_codec=?, bit_depth=?, sample_rate=?, bitrate=? WHERE youtube_id=?",
+                     (q["codec"], q["bit_depth"], q["sample_rate"], q["bitrate"], youtube_id))
+        conn.commit(); conn.close()
+    except Exception:
+        pass
+    return build(q["codec"], q["bit_depth"], q["sample_rate"], q["bitrate"])
 
 
 def _song_location(youtube_id: str):

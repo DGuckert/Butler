@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from typing import Optional
 from database import init_db, get_db
 from auth import hash_password, verify_password, create_token, get_current_user, require_admin
-from downloader import search_youtube, ensure_downloaded, is_downloading, get_download_progress, pick_best_match, local_file_path, is_library_song
+from downloader import search_youtube, ensure_downloaded, is_downloading, get_download_progress, pick_best_match, local_file_path, is_library_song, get_quality
 from songs_db import search_local, add_track
 from recommend import get_recommendations, get_discovery, get_artist_tracks
 from config import MUSIC_DIR, LIBRARY_DIR, LIBRARY_SCAN_INTERVAL_SECONDS
@@ -328,6 +328,7 @@ def get_admin_settings(user=Depends(get_current_user)):
     return {
         "lossless_downloads": settings.get_bool_setting("lossless_downloads"),
         "ytdlp_downloads_enabled": settings.get_bool_setting("ytdlp_downloads_enabled"),
+        "download_provider_order": settings.get_setting("download_provider_order"),
     }
 
 @app.post("/admin/settings")
@@ -337,7 +338,50 @@ def update_admin_settings(body: dict, user=Depends(get_current_user)):
         settings.set_setting("lossless_downloads", "1" if body["lossless_downloads"] else "0")
     if "ytdlp_downloads_enabled" in body:
         settings.set_setting("ytdlp_downloads_enabled", "1" if body["ytdlp_downloads_enabled"] else "0")
+    if "download_provider_order" in body:
+        from providers import _PROVIDERS
+        names = [n.strip().lower() for n in str(body["download_provider_order"]).split(",") if n.strip()]
+        bad = [n for n in names if n not in _PROVIDERS]
+        if bad: raise HTTPException(400, f"Unknown provider(s): {', '.join(bad)}")
+        settings.set_setting("download_provider_order", ",".join(names))
     return {"ok": True}
+
+# ── Tidal (lossless provider) linking, admin only ─────────────────
+_TIDAL_LOGIN: dict = {}
+
+@app.get("/admin/tidal/status")
+def tidal_status(user=Depends(get_current_user)):
+    if user["id"] != 1: raise HTTPException(403, "Admin only")
+    from providers import get_provider
+    try:
+        import tidalapi  # noqa: F401
+        installed = True
+    except ImportError:
+        installed = False
+    return {"installed": installed, "linked": get_provider("tidal").available()}
+
+@app.post("/admin/tidal/login")
+def tidal_login(user=Depends(get_current_user)):
+    """Start Tidal's OAuth device flow. Returns a URL for the admin to open;
+    the session is saved automatically once they approve it there."""
+    if user["id"] != 1: raise HTTPException(403, "Admin only")
+    try:
+        import tidalapi
+    except ImportError:
+        raise HTTPException(400, "Install tidalapi on the server (pip install tidalapi) to enable Tidal")
+    import threading
+    from providers.tidal import save_session
+    session = tidalapi.Session()
+    login, future = session.login_oauth()
+    def _finish():
+        try:
+            future.result()
+            if session.check_login(): save_session(session)
+        except Exception:
+            pass
+    threading.Thread(target=_finish, daemon=True).start()
+    url = login.verification_uri_complete
+    return {"url": url if url.startswith("http") else f"https://{url}", "expires_in": login.expires_in}
 
 @app.post("/admin/scan-uploads")
 def trigger_upload_scan(user=Depends(get_current_user)):
@@ -522,7 +566,8 @@ async def play(youtube_id: str, user=Depends(get_current_user)):
     db.commit(); db.close()
     file_path = local_file_path(youtube_id)
     if os.path.exists(file_path):
-        return {"status": "ready", "stream_url": f"/songs/stream/{youtube_id}", "song": song}
+        return {"status": "ready", "stream_url": f"/songs/stream/{youtube_id}", "song": song,
+                "quality": get_quality(youtube_id)}
     if is_library_song(youtube_id):
         raise HTTPException(404, "This track's file is missing from the library")
     if not is_downloading(youtube_id):
@@ -541,7 +586,7 @@ async def resolve_song(body: dict, user=Depends(get_current_user)):
 @app.get("/songs/status/{youtube_id}")
 def song_status(youtube_id: str, user=Depends(get_current_user)):
     file_path = local_file_path(youtube_id)
-    if os.path.exists(file_path): return {"status": "ready", "progress": 100}
+    if os.path.exists(file_path): return {"status": "ready", "progress": 100, "quality": get_quality(youtube_id)}
     if is_library_song(youtube_id): return {"status": "missing", "progress": 0}
     if is_downloading(youtube_id): return {"status": "downloading", "progress": get_download_progress(youtube_id)}
     return {"status": "not_downloaded", "progress": 0}
