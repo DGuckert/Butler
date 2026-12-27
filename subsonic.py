@@ -172,7 +172,8 @@ def _song_child(row) -> dict:
         "duration": row["duration"] or 0,
         "bitRate": 192,
         "path": f"{row['artist'] or 'Unknown'}/{row['title']}.{ext}",
-        "created": row["added_at"],
+        "created": (str(row["added_at"]).replace(" ", "T", 1)
+                    if row["added_at"] and " " in str(row["added_at"]) else row["added_at"]),
         "albumId": _album_id(_aa(row), row["album"]),
         "artistId": _artist_id(row["artist"]),
         "type": "music",
@@ -241,7 +242,9 @@ async def get_artists(request: Request):
         return err
     db = get_db()
     rows = db.execute(f"""
-        SELECT {_AA} AS artist, COUNT(*) c FROM songs
+        SELECT {_AA} AS artist,
+               COUNT(DISTINCT COALESCE(NULLIF(album, ''), '')) AS album_count
+        FROM songs
         WHERE artist IS NOT NULL AND artist != '' AND downloaded=1
         GROUP BY LOWER({_AA}) ORDER BY LOWER({_AA})
     """).fetchall()
@@ -252,7 +255,8 @@ async def get_artists(request: Request):
         letter = (r["artist"][:1] or "#").upper()
         letter = letter if letter.isalpha() else "#"
         buckets.setdefault(letter, []).append({
-            "id": _artist_id(r["artist"]), "name": r["artist"], "albumCount": None, "coverArt": None,
+            "id": _artist_id(r["artist"]), "name": r["artist"],
+            "albumCount": r["album_count"],
         })
     index = [{"name": k, "artist": v} for k, v in sorted(buckets.items())]
     return _ok(artists={"ignoredArticles": "", "index": index})
@@ -287,7 +291,7 @@ async def get_artist(request: Request):
 
     albums = [{
         "id": _album_id(artist_lower, r["album"]), "name": _album_display_name(r["album"]),
-        "artist": display_name, "artistId": aid, "coverArt": None,
+        "artist": display_name, "artistId": aid,
     } for r in rows]
 
     return _ok(artist={"id": aid, "name": display_name, "albumCount": len(albums), "album": albums})
@@ -495,17 +499,24 @@ async def get_cover_art(request: Request):
 
 
 def _albumlist_child(r) -> dict:
-    return {
+    created = r["created"]
+    if created and " " in str(created):
+        created = str(created).replace(" ", "T", 1)
+    child = {
         "id": _album_id(r["artist"], r["album"]),
         "name": _album_display_name(r["album"]),
         "artist": r["artist"] or "Unknown",
         "artistId": _artist_id(r["artist"]),
         "songCount": r["song_count"],
         "duration": r["duration"] or 0,
-        "created": r["created"],
-        # Any track of the album can stand in as its cover (getCoverArt takes song ids).
-        "coverArt": str(r["cover_id"]) if "cover_id" in r.keys() and r["cover_id"] else None,
+        "created": created,
     }
+    # Any track of the album can stand in as its cover (getCoverArt takes song ids).
+    # Omit coverArt when there's no cover instead of emitting null, which some
+    # strict clients (Ultrasonic) fail to deserialize.
+    if "cover_id" in r.keys() and r["cover_id"]:
+        child["coverArt"] = str(r["cover_id"])
+    return child
 
 
 @router.api_route("/getAlbumList2.view", methods=["GET", "POST", "HEAD"])
