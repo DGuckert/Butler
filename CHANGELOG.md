@@ -9,6 +9,11 @@ All notable changes to Butler are documented here. Format loosely follows [Keep 
 - **Pre-built Docker images on GitHub Container Registry** (`ghcr.io/dguckert/butler`), multi-arch (amd64 + arm64), published automatically by a GitHub Action whenever a `vX.Y.Z` release tag is pushed. Pull requests that touch the Docker build also get a build-only check. `desktop/` is now excluded from the Docker build context.
 - Subsonic: `track`, `discNumber`, `albumArtist`, `path`, `size` on library songs; albums group under album artist and list tracks in disc/track order.
 
+### Fixed
+- Subsonic: `created` dates are now ISO-8601 (`T` separator) instead of SQLite's space-separated format, which strict clients such as Ultrasonic reject.
+- Subsonic: `coverArt` is omitted when an album, artist or song has no cover, instead of being sent as `null` (non-nullable fields in some clients fail to deserialize it).
+- Subsonic: `getArtists` reports a real `albumCount` instead of `null`.
+
 ## [1.1.0] - 2026-08-03
 
 ### Added
