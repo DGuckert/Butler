@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from typing import Optional
+from typing import Optional, Literal
 from database import init_db, get_db
 from auth import hash_password, verify_password, create_token, get_current_user, require_admin
 from downloader import search_youtube, ensure_downloaded, is_downloading, get_download_progress, pick_best_match, local_file_path, is_library_song
@@ -611,7 +611,7 @@ def delete_song(youtube_id: str, user=Depends(require_admin)):
 
 @app.get("/library")
 def library(user=Depends(get_current_user),
-            sort: str = Query("date", enum=["date","title","artist"]),
+            sort: Literal["date", "title", "artist"] = "date",
             downloaded_only: bool = False):
     db = get_db()
     order = {"date":"added_at DESC","title":"title ASC","artist":"artist ASC"}[sort]
@@ -655,7 +655,7 @@ def unlike_song(youtube_id: str, user=Depends(get_current_user)):
 
 @app.get("/liked")
 def liked_songs(user=Depends(get_current_user),
-                sort: str = Query("date", enum=["date","title","artist"])):
+                sort: Literal["date", "title", "artist"] = "date"):
     db = get_db()
     order = {"date":"ls.liked_at DESC","title":"s.title ASC","artist":"s.artist ASC"}[sort]
     rows = db.execute(f"""
